@@ -1,6 +1,6 @@
 # Configuration Reference
 
-For first-time bootstrap, use the [complete installation guide](installation.md), including copyable disk/queue examples and activation checks. This page covers individual configuration options.
+For first-time bootstrap, use the [installation guide](installation.md). See [Environment variables](environment.md) for `.env` examples, defaults, units, timeout constraints and activation. This page covers disk configuration and recovery settings.
 
 The [native bootstrap](native-bootstrap.md) makes configuration/migration publication optional and supplies the `resilient-storage` Redis queue connection by default. Maintenance is opt-in via `maintenance.enabled` (`RESILIENT_STORAGE_MAINTENANCE_ENABLED`, default false). Explicitly configured connections and published configuration remain authoritative.
 

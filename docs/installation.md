@@ -17,6 +17,8 @@ Composer discovery registers the provider. `install` prepares the configured spo
 
 ## 2. Configure the backend pair
 
+Start with the [minimal or production `.env` example](environment.md). The package reads `RESILIENT_STORAGE_*` settings; your application's filesystem configuration chooses the S3 variable names.
+
 Reuse two ordinary Laravel S3 connections, or add the entries from [examples/filesystems.php](../examples/filesystems.php) under your application's `disks` array. Do not replace default disks or local imports/exports/conversion scratch storage.
 
 With existing `s3-primary` and `s3-secondary` connections, add:
@@ -101,7 +103,7 @@ php artisan resilient-storage:verify documents
 
 Only select the disk for the intended application collection after these checks. Public URLs require a stable application/CDN origin serving through the logical storage decision; the package does not provision an origin, make a provider URL fail over, or offer provider-specific temporary signing. Private downloads require an authorized application endpoint.
 
-Automatic failover/failback activation is a separate reviewed step requiring readiness, staging outage/recovery checks, and operational monitoring. See [operations](operations.md).
+Automatic failover/failback activation is a separate reviewed step requiring readiness, staging outage/recovery checks, and operational monitoring. Check [per-disk overrides before activation](environment.md#activate-automatic-switching) and review [operations](operations.md).
 
 ## Database transactions
 
