@@ -1,0 +1,168 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  real-s3-runner-safety:
+    name: Real S3 runner safety (no credentials)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test isolated provider-runner safeguards
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s tests/Support -p 'test_real_s3_acceptance.py' -v
+
+  test:
+    name: PHP ${{ matrix.target.php }} / Laravel ${{ matrix.target.laravel }} / ${{ matrix.dependencies }}
+    runs-on: ubuntu-latest
+
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: resilient_storage
+      DB_USERNAME: root
+      DB_PASSWORD: password
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+      RUN_REDIS_INTEGRATION: 1
+      RUN_S3_INTEGRATION: 1
+      S3_TEST_ENDPOINT: http://127.0.0.1:7070
+      S3_TEST_ACCESS_KEY: resilient-test
+      S3_TEST_SECRET_KEY: resilient-test-secret
+      S3_TEST_SOURCE_BUCKET: resilient-source
+      S3_TEST_TARGET_BUCKET: resilient-target
+      AWS_ACCESS_KEY_ID: resilient-test
+      AWS_SECRET_ACCESS_KEY: resilient-test-secret
+      AWS_DEFAULT_REGION: us-east-1
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - php: '8.3'
+            laravel: '11'
+          - php: '8.3'
+            laravel: '12'
+          - php: '8.4'
+            laravel: '12'
+          - php: '8.4'
+            laravel: '13'
+        dependencies:
+          - highest
+          - lowest
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: resilient_storage
+          MYSQL_ROOT_PASSWORD: password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      versitygw:
+        image: ghcr.io/versity/versitygw:v1.8.0
+        env:
+          ROOT_ACCESS_KEY: resilient-test
+          ROOT_SECRET_KEY: resilient-test-secret
+          VGW_BACKEND: posix
+          VGW_BACKEND_ARGS: /tmp
+          VGW_HEALTH: /_/health
+          VGW_PORT: ":7070"
+        ports:
+          - 7070:7070
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.target.php }}
+          coverage: none
+          extensions: pdo_mysql, redis
+          tools: composer:v2
+
+      - name: Install pinned rclone
+        run: |
+          curl --fail --location --silent --show-error \
+            --output rclone.zip \
+            https://downloads.rclone.org/v1.70.3/rclone-v1.70.3-linux-amd64.zip
+          printf '%s  %s\n' \
+            '7d69057e69385f6514a9684c7eaa424d972096b130284bb34dd967c4ed4f9dad' \
+            'rclone.zip' | sha256sum --check --strict
+          unzip -q rclone.zip
+          sudo install -m 0755 rclone-v1.70.3-linux-amd64/rclone /usr/local/bin/rclone
+          rclone version
+
+      - name: Prepare VersityGW buckets
+        run: |
+          for _ in {1..30}; do
+            curl --fail --silent "$S3_TEST_ENDPOINT/_/health" && break
+            sleep 1
+          done
+          curl --fail --silent "$S3_TEST_ENDPOINT/_/health"
+          aws --endpoint-url "$S3_TEST_ENDPOINT" s3 mb "s3://$S3_TEST_SOURCE_BUCKET"
+          aws --endpoint-url "$S3_TEST_ENDPOINT" s3 mb "s3://$S3_TEST_TARGET_BUCKET"
+
+      - name: Validate Composer metadata
+        run: composer validate --strict
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ runner.os }}-php${{ matrix.target.php }}-laravel${{ matrix.target.laravel }}-${{ matrix.dependencies }}-${{ hashFiles('composer.json') }}
+          restore-keys: composer-${{ runner.os }}-php${{ matrix.target.php }}-laravel${{ matrix.target.laravel }}-${{ matrix.dependencies }}-
+
+      - name: Install target dependencies
+        run: bash .github/scripts/install-test-dependencies.sh '${{ matrix.target.laravel }}' '${{ matrix.dependencies }}'
+
+      - name: Check formatting
+        run: composer format:test
+
+      - name: Run static analysis
+        run: composer analyse
+
+      - name: Run filesystem acceptance suite
+        run: composer test:filesystem
+
+      - name: Run replication acceptance suite
+        run: composer test:replication
+
+      - name: Run tests
+        run: composer test
+
+      - name: Exercise blank Laravel installation
+        env:
+          LARAVEL_VERSION: ${{ matrix.target.laravel }}
+        run: composer test:installation

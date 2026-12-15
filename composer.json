@@ -1,0 +1,81 @@
+{
+    "name": "ephort/resilient-storage",
+    "description": "Durable storage failover, replication, and verified recovery for Laravel filesystem disks.",
+    "type": "library",
+    "keywords": ["laravel", "flysystem", "s3", "failover", "replication", "storage"],
+    "license": "MIT",
+    "homepage": "https://github.com/ephort/resilient-storage",
+    "autoload": {
+        "psr-4": {
+            "Ephort\\ResilientStorage\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Ephort\\ResilientStorage\\Tests\\": "tests/"
+        }
+    },
+    "authors": [
+        {
+            "name": "Rene Petersen"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/ephort/resilient-storage/issues",
+        "source": "https://github.com/ephort/resilient-storage",
+        "docs": "https://github.com/ephort/resilient-storage/blob/main/docs/installation.md"
+    },
+    "suggest": {
+        "league/flysystem-aws-s3-v3": "Required for S3-compatible backends (^3.25)."
+    },
+    "minimum-stability": "stable",
+    "require-dev": {
+        "orchestra/testbench": "^9.16 || ^10.5 || ^11.1",
+        "pestphp/pest": "^4.4.1",
+        "pestphp/pest-plugin-laravel": "^4.1",
+        "larastan/larastan": "^3.11",
+        "laravel/pint": "^1.29",
+        "league/flysystem-memory": "^3.0",
+        "mockery/mockery": "^1.6"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Ephort\\ResilientStorage\\ResilientStorageServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "analyse": "phpstan analyse",
+        "format": "pint",
+        "format:test": "pint --test",
+        "test": "pest",
+        "test:filesystem": "pest tests/Feature/Filesystem",
+        "test:installation": "bash .github/scripts/test-blank-installation.sh",
+        "test:replication": "pest tests/Unit/Replication tests/Feature/Jobs/ReplicateStorageOperationTest.php tests/Integration/RcloneProcessInterruptionTest.php tests/Integration/RcloneVersityGwTest.php"
+    },
+    "require": {
+        "php": "^8.3",
+        "ext-json": "*",
+        "ext-pdo_mysql": "*",
+        "illuminate/bus": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/cache": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/config": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/console": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/contracts": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/database": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/events": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/filesystem": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/process": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/queue": "^11.48 || ^12.0 || ^13.0",
+        "illuminate/support": "^11.48 || ^12.0 || ^13.0",
+        "league/flysystem": "^3.0"
+    }
+}

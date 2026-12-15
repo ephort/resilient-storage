@@ -1,0 +1,16 @@
+/vendor/
+/.idea/
+/.phpunit.cache/
+/.phpunit.result.cache
+/.pest.cache/
+/build/
+/coverage/
+/.phpstan.cache
+/.phpstan.result-cache.php
+/.composer-legacy-*
+__pycache__/
+.DS_Store
+/.env
+/.env.*
+/auth.json
+!/docs/
