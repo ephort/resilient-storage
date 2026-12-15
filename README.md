@@ -63,7 +63,19 @@ flowchart LR
     W -->|Replicate and verify| F
 ```
 
-By default, the disk attempts a time-limited standby write. Workers retry outstanding replication work, so a successful application write does not guarantee both copies are current. **Automatic failover and failback are off by default.**
+## What you get by default
+
+For two private S3 buckets, start with the package defaults. You supply the disks and shared infrastructure, initialize the disk and run the workers. You can leave most [environment variables](docs/environment.md) unset.
+
+| Area | Default behavior |
+| --- | --- |
+| Access | Assumes private buckets managed by bucket policy. You must configure and verify the policies. |
+| Writes | Attempts a standby write when eligible. Each package-managed S3 request has a 5-second timeout. A successful write can still leave replication pending. |
+| Object size | Limits each object to 100 MiB. Check this against your application's upload limit. |
+| Background work | Uses separate Redis queues for replication and health. Replication allows 5 chargeable attempts; a confirmed provider outage does not spend them. |
+| Recovery | Replication resumes after at least 5 consecutive successful probes and 5 minutes of stability. Automatic failback, if enabled, requires at least 15 minutes from the first successful probe, catch-up and verification. |
+
+**Scheduled maintenance, automatic failover and automatic failback are off by default.** [Enable maintenance](docs/environment.md#enable-maintenance) for monitoring, retries and cleanup. You can run it without allowing automatic traffic switches.
 
 ## Requirements
 
@@ -106,6 +118,8 @@ After confirming that all application and worker processes share the same Redis 
 RESILIENT_STORAGE_LOCK_STORE=redis
 RESILIENT_STORAGE_LOCK_STORE_SHARED=true
 ```
+
+See [Environment variables](docs/environment.md) for copyable minimal and production examples, defaults, timeout constraints and per-disk activation.
 
 Refresh cached configuration if applicable. Review pending migrations, initialize the disk, and check local prerequisites:
 
