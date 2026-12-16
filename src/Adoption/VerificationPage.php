@@ -24,6 +24,11 @@ final readonly class VerificationPage
     ): self {
         $sources = $source->page($sourceCursor, $limit);
         $targets = $target->page($targetCursor, $limit);
+        // Only two raw empty pages prove exhaustion.
+        if ($sources === [] && $targets === []) {
+            return new self($sourceCursor, $targetCursor, true, []);
+        }
+
         $pairs = [];
         $i = $j = 0;
 
@@ -35,13 +40,13 @@ final readonly class VerificationPage
                 $targetCursor = $targets[$j++]['path'];
             }
 
-            // Only a raw empty page proves exhaustion. Re-read any unmatched tail.
+            // Re-read any unmatched tail on the next page.
             if (! isset($sources[$i], $targets[$j])) {
                 if (($sources === [] && isset($targets[$j])) || ($targets === [] && isset($sources[$i]))) {
                     throw new RuntimeException('Unexpected object in verification inventory.');
                 }
 
-                return new self($sourceCursor, $targetCursor, $sources === [] && $targets === [], $pairs);
+                return new self($sourceCursor, $targetCursor, false, $pairs);
             }
 
             ['path' => $path, 'object' => $left] = $sources[$i++];

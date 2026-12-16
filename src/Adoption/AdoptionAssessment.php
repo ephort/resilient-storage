@@ -132,7 +132,8 @@ final class AdoptionAssessment
                 continue;
             }
             if ($state !== null) {
-                $operation = $operations->get($state->latest_operation_uuid);
+                $uuid = $state->latest_operation_uuid;
+                $operation = $uuid === null ? null : $operations->get($uuid);
                 if ($other === null || ! ObjectEvidence::ownsPath($state, $operation, $path)) {
                     $this->conflicts++;
 
@@ -143,9 +144,10 @@ final class AdoptionAssessment
             $second = $other === null ? null : $this->target->inspect($path, $other, $this->verifyContent, $this->maxSize);
             if ($first === null || ($other !== null && $second === null)) {
                 $this->unsupportedMetadata++;
-            } elseif ($state !== null) {
+            } elseif ($second !== null && $state !== null) {
                 $declared = $operation->object_metadata['metadata'] ?? [];
-                if (is_array($declared) && $first->matchesManagedCopy($second, $state, $declared) && $first->preservesOriginal($operation)) {
+                if (is_array($declared) && $first->matchesManagedCopy($second, $state, $declared)
+                    && $first->preservesOriginal($operation)) {
                     $this->tracked++;
                 } else {
                     $this->conflicts++;
