@@ -152,7 +152,7 @@ $contents = $disk->get('checks/hello.txt'); // Hello
 
 Once replication drains, run `php artisan resilient-storage:verify documents` to check the active backend against the standby. Delete the test file through the logical disk and confirm the deletion replicates.
 
-**Existing files:** Initialization creates disk state, not object history. Follow the [installation guide](docs/installation.md) to plan onboarding before routing application traffic. Review [operations and recovery](docs/operations.md) before enabling automatic switching.
+**Existing files:** Initialization creates disk state, not object history. On 1.1 development builds, start with `php artisan resilient-storage:adopt documents --dry-run`. [In-place adoption](docs/adoption.md) requires a write freeze and explicit permission to replace primary metadata. For 1.0.x, follow the [application migration guide](docs/installation.md#migrating-through-the-application). Review [operations and recovery](docs/operations.md) before enabling automatic switching.
 
 ## Project resources
 

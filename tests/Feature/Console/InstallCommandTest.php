@@ -58,7 +58,7 @@ it('preserves configuration and migrations on repeated installation', function (
     // Assert
     expect(file_get_contents($config))->toBe('<?php return ["application_owned" => true];')
         ->and(file_get_contents($migration))->toBe('<?php // preservation sentinel')
-        ->and(glob($this->installationRoot.'/database/migrations/*.php'))->toHaveCount(7);
+        ->and(glob($this->installationRoot.'/database/migrations/*.php'))->toHaveCount(8);
 });
 
 it('fails clearly when the spool path is a file', function (): void {

@@ -3,6 +3,7 @@
 namespace Ephort\ResilientStorage\Jobs;
 
 use Carbon\CarbonImmutable;
+use Ephort\ResilientStorage\Adoption\AdoptedFailback;
 use Ephort\ResilientStorage\Contracts\ReplicationExecutor;
 use Ephort\ResilientStorage\Enums\BackendRole;
 use Ephort\ResilientStorage\Enums\RecoveryPhase;
@@ -16,6 +17,7 @@ use Ephort\ResilientStorage\State\ReplicationOutbox;
 use Ephort\ResilientStorage\State\StorageStateManager;
 use Ephort\ResilientStorage\Support\LogicalDiskMapping;
 use Ephort\ResilientStorage\Support\SensitiveMessageSanitizer;
+use Ephort\ResilientStorage\Support\StorageJobDispatcher;
 use Illuminate\Bus\Queueable;
 use Illuminate\Cache\Lock as CacheLock;
 use Illuminate\Cache\Repository as CacheRepository;
@@ -25,6 +27,7 @@ use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Jobs\RedisJob;
 use Throwable;
 
 final class FinalizeStorageRecovery implements ShouldQueue
@@ -35,6 +38,8 @@ final class FinalizeStorageRecovery implements ShouldQueue
     public int $tries;
 
     public int $timeout;
+
+    private bool $nextPage = false;
 
     public function __construct(
         public readonly string $logicalDisk,
@@ -72,6 +77,7 @@ final class FinalizeStorageRecovery implements ShouldQueue
         }
 
         try {
+            $this->nextPage = false;
             $this->finalize(
                 lock: $lock,
                 states: $states,
@@ -82,6 +88,9 @@ final class FinalizeStorageRecovery implements ShouldQueue
             );
         } finally {
             $lock->release();
+        }
+        if ($this->nextPage && $this->job instanceof RedisJob) {
+            app(StorageJobDispatcher::class)->dispatchRecoveryFinalization($this->logicalDisk, $this->expectedEpoch, refill: true);
         }
     }
 
@@ -148,13 +157,20 @@ final class FinalizeStorageRecovery implements ShouldQueue
         }
 
         if ($state->recoveryPhase === RecoveryPhase::Verifying) {
-            $result = $executor->verifyOneWay(
-                sourceDisk: $mapping->fallbackBackend,
-                targetDisk: $mapping->preferredBackend,
-                scope: new ReplicationScope,
-            );
+            $result = $state->adoptedNamespace !== null
+                ? app(AdoptedFailback::class)->advance($this->logicalDisk, $this->expectedEpoch, $lock)
+                : $executor->verifyOneWay(
+                    sourceDisk: $mapping->fallbackBackend,
+                    targetDisk: $mapping->preferredBackend,
+                    scope: new ReplicationScope,
+                );
 
-            if (! $lock->isOwnedByCurrentProcess()) {
+            if ($result === null || ! $lock->isOwnedByCurrentProcess()) {
+                return;
+            }
+            if ($result === true) {
+                $this->nextPage = true;
+
                 return;
             }
 

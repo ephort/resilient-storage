@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * @property string $uuid
+ * @property string|null $adoption_uuid
  * @property int $storage_object_state_id
  * @property string $logical_disk
  * @property string $path
@@ -48,6 +49,7 @@ final class ReplicationOperation extends Model
     /** @var list<string> */
     protected $fillable = [
         'uuid',
+        'adoption_uuid',
         'storage_object_state_id',
         'logical_disk',
         'path',

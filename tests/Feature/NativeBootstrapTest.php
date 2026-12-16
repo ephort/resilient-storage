@@ -16,8 +16,8 @@ it('migrates package state without published resources and does not rerun canoni
     $this->artisan('migrate')->assertSuccessful();
 
     // Assert
-    expect($first)->toBe(7)
-        ->and(DB::table('migrations')->where('migration', 'like', '%resilient_storage%')->count())->toBe(7);
+    expect($first)->toBe(8)
+        ->and(DB::table('migrations')->where('migration', 'like', '%resilient_storage%')->count())->toBe($first);
     foreach (config('resilient-storage.database.tables') as $table) {
         expect(Schema::hasTable($table))->toBeTrue();
     }

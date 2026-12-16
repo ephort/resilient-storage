@@ -41,6 +41,8 @@ RESILIENT_STORAGE_AUTOMATIC_FAILBACK=false
 
 Leave `DOCUMENTS_PUBLIC_URL` unset for private delivery. A public URL needs a stable application or CDN origin, not one backend's URL. Keep existing files on their original disk until you have [established managed object history](installation.md#existing-files).
 
+[Adoption](adoption.md) adds no environment variables. Provider capabilities are explicit per-disk configuration. Size the spool and request deadlines for your largest supported object on every worker host.
+
 ### Enable maintenance
 
 1. Verify shared locks, run migrations and initialize **each** configured logical disk. Supervise both `php artisan resilient-storage:work` and `php artisan resilient-storage:work --role=health`.

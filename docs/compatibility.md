@@ -10,6 +10,10 @@
 
 All targets use the same filesystem, outbox, replication, and recovery code. Other PHP/framework combinations need their own verification before being advertised as tested. Laravel 12 uses normal Composer security blocking and receives framework security fixes until February 24, 2027 under the [Laravel support policy](https://laravel.com/docs/13.x/releases#support-policy).
 
+## Existing storage adoption (1.1 development)
+
+The optional S3 adapter must provide SDK models for `CopyObject.CopySourceIfMatch` and `PutObject.IfNoneMatch`. The disposable Laravel 13 suite uses unversioned VersityGW. An S3-compatible API alone does not establish server-side enforcement or preservation of object attributes. Test [the required capabilities](adoption.md#authorize-conditional-writes) on isolated storage for each provider.
+
 ## Laravel 11 Security Boundary
 
 [Laravel 11 security support ended March 12, 2026](https://laravel.com/docs/13.x/releases#support-policy). Known advisories block Composer resolution of Laravel 11 under the default security policy. Passing compatibility tests does not establish that Laravel 11 is safe for production.

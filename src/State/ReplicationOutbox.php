@@ -4,11 +4,13 @@ namespace Ephort\ResilientStorage\State;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use Ephort\ResilientStorage\Adoption\AdoptionLayout;
 use Ephort\ResilientStorage\Enums\DesiredObjectState;
 use Ephort\ResilientStorage\Enums\RecoveryPhase;
 use Ephort\ResilientStorage\Enums\ReplicationOperationType;
 use Ephort\ResilientStorage\Enums\ReplicationStatus;
 use Ephort\ResilientStorage\Exceptions\InvalidLogicalDiskMappingException;
+use Ephort\ResilientStorage\Exceptions\InvalidStorageConfigurationException;
 use Ephort\ResilientStorage\Exceptions\ObjectPathHashCollisionException;
 use Ephort\ResilientStorage\Exceptions\OperationLeaseLostException;
 use Ephort\ResilientStorage\Exceptions\StorageMutationInsideTransactionException;
@@ -19,6 +21,7 @@ use Ephort\ResilientStorage\Models\ReplicationOperation;
 use Ephort\ResilientStorage\Support\LogicalDiskMapping;
 use Ephort\ResilientStorage\Support\OperationLease;
 use Ephort\ResilientStorage\Support\StorageMutation;
+use Illuminate\Cache\Lock as CacheLock;
 use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\LockProvider;
@@ -214,6 +217,19 @@ final class ReplicationOutbox
         }, 3);
     }
 
+    /** @param Closure(CacheLock): void $callback */
+    public function withAdoptionLock(string $disk, string $path, Closure $callback): void
+    {
+        if ($this->connection()->transactionLevel() !== 0) {
+            throw new StorageMutationInsideTransactionException('Adoption cannot run inside a transaction.');
+        }
+        $lock = $this->lockProvider()->lock($this->lockKey($disk, $path), $this->lockTtl());
+        if (! $lock instanceof CacheLock) {
+            throw new InvalidStorageConfigurationException('Adoption requires verifiable object locks.');
+        }
+        $lock->block($this->lockWait(), fn () => $callback($lock));
+    }
+
     public function claim(string $uuid, CarbonImmutable $at): ?OperationLease
     {
         $disk = ReplicationOperation::query()->whereKey($uuid)->value('logical_disk');
@@ -369,9 +385,10 @@ final class ReplicationOutbox
      * @template T
      *
      * @param  Closure(ReplicationOperation): T  $callback
+     * @param  (Closure(ReplicationOperation, Closure(): void): T)|null  $createOnly
      * @return T
      */
-    public function applyAndComplete(OperationLease $lease, Closure $callback): mixed
+    public function applyAndComplete(OperationLease $lease, Closure $callback, ?Closure $createOnly = null): mixed
     {
         $operation = ReplicationOperation::query()->findOrFail($lease->operationUuid);
         $lock = $this->lockProvider()->lock(
@@ -380,7 +397,7 @@ final class ReplicationOutbox
         );
 
         try {
-            return $lock->block($this->lockWait(), function () use ($lease, $callback): mixed {
+            return $lock->block($this->lockWait(), function () use ($lease, $callback, $lock, $createOnly): mixed {
                 $operation = $this->connection()->transaction(function () use ($lease): ?ReplicationOperation {
                     $operation = $this->requireLease($lease, CarbonImmutable::now());
 
@@ -406,12 +423,34 @@ final class ReplicationOutbox
                     throw new OperationLeaseLostException("Operation [{$lease->operationUuid}] was deferred or superseded.");
                 }
 
-                $result = $callback($operation);
+                if (isset($operation->adoption_uuid)) {
+                    if (! $lock instanceof CacheLock || $createOnly === null) {
+                        throw new InvalidStorageConfigurationException('Adoption requires guarded create-only replication.');
+                    }
+                    $guard = function () use ($lock, $lease): void {
+                        $this->connection()->transaction(function () use ($lock, $lease): void {
+                            $current = $this->requireLease($lease, CarbonImmutable::now());
+                            $state = FailoverState::query()->where('logical_disk', $current->logical_disk)->firstOrFail();
+                            if (! $this->isCurrentOperation($current) || ReplicationAdmission::blocked($state, $current)
+                                || ! $lock->isOwnedByCurrentProcess()) {
+                                throw new OperationLeaseLostException('Adoption replication ownership changed.');
+                            }
+                        }, 3);
+                    };
+                    $guard();
+                    $result = $createOnly($operation, $guard);
+                    $guard();
+                } else {
+                    $result = $callback($operation);
+                }
                 $completedAt = CarbonImmutable::now();
 
                 $completed = $this->connection()->transaction(function () use ($lease, $completedAt, $operation): bool {
                     $state = FailoverState::query()->where('logical_disk', $operation->logical_disk)->lockForUpdate()->firstOrFail();
-                    $operation = $this->requireLease($lease, $completedAt);
+                    $operation = $this->requireLease($lease, CarbonImmutable::now());
+                    if (isset($operation->adoption_uuid) && ReplicationAdmission::blocked($state, $operation)) {
+                        throw new OperationLeaseLostException('Adoption replication ownership changed.');
+                    }
 
                     if (! $this->isCurrentOperation($operation)) {
                         $this->markSuperseded($operation);
@@ -618,7 +657,7 @@ final class ReplicationOutbox
     /** @return array<string, mixed> */
     public function declaredObjectMetadata(string $logicalDisk, string $path): array
     {
-        $object = ObjectState::query()
+        $object = ObjectState::query()->useWritePdo()
             ->where('logical_disk', $logicalDisk)
             ->where('path_hash', hash('sha256', $path))
             ->first();
@@ -631,7 +670,7 @@ final class ReplicationOutbox
             throw new ObjectPathHashCollisionException("Path hash collision detected for [{$logicalDisk}:{$path}].");
         }
 
-        $operation = ReplicationOperation::query()->find($object->latest_operation_uuid);
+        $operation = ReplicationOperation::query()->useWritePdo()->find($object->latest_operation_uuid);
 
         return is_array($operation?->object_metadata) ? $operation->object_metadata : [];
     }
@@ -718,8 +757,13 @@ final class ReplicationOutbox
         $mapping->roleOf($state->active_backend);
 
         if ($state->preferred_backend !== $mapping->preferredBackend
+            || ! AdoptionLayout::matchesNamespace($mapping->logicalDisk, $state->adopted_namespace ?? null)
             || $state->fallback_backend !== $mapping->fallbackBackend) {
             throw new InvalidLogicalDiskMappingException("Configured mapping for [{$mapping->logicalDisk}] does not match its durable state.");
+        }
+
+        if ($state->isAdopting()) {
+            throw new InvalidStorageConfigurationException("Logical disk [{$mapping->logicalDisk}] cannot be mutated while adoption is in progress.");
         }
 
         // A write racing verification invalidates its snapshot even when the

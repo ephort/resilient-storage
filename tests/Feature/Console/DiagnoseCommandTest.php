@@ -112,6 +112,9 @@ it('reports pending age, role suspension and stale monitoring under the effectiv
         },
     );
     setStorageTestNow($now->addMinute());
+    FailoverState::sole()->update(['recovery_checkpoint' => [
+        'epoch' => 1, 'primary' => 'private-path', 'fallback' => 'private-path', 'count' => 23, 'complete' => false,
+    ]]);
     FailoverState::query()->where('logical_disk', 'documents')->update([
         'preferred_last_probe_at' => $now->addSeconds(50),
         'fallback_last_probe_at' => $now->addSeconds(49),
@@ -122,6 +125,7 @@ it('reports pending age, role suspension and stale monitoring under the effectiv
     $this->artisan('resilient-storage:diagnose', ['--no-probe' => true])
         ->expectsOutputToContain('health.max_probe_gap_seconds=10')
         ->expectsOutputToContain('Backlog [documents]: pending=1, oldest pending age=60s')
+        ->expectsOutputToContain('Failback verification [documents]: checked=23')
         ->expectsOutputToContain('[documents:fallback] suspended=yes')
         ->expectsOutputToContain('Stale monitoring [documents:fallback]')
         ->doesntExpectOutputToContain('Stale monitoring [documents:preferred]')

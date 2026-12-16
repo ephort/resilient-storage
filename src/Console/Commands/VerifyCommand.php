@@ -3,6 +3,7 @@
 namespace Ephort\ResilientStorage\Console\Commands;
 
 use Carbon\CarbonImmutable;
+use Ephort\ResilientStorage\Adoption\AdoptionLayout;
 use Ephort\ResilientStorage\Contracts\ReplicationExecutor;
 use Ephort\ResilientStorage\Enums\BackendRole;
 use Ephort\ResilientStorage\Enums\StateTransitionOutcome;
@@ -42,6 +43,16 @@ final class VerifyCommand extends Command
         $logicalDisk = $argument;
         $mapping = LogicalDiskMapping::fromConfig($logicalDisk);
         $state = $states->current($logicalDisk);
+        if ($state->adoptionUuid !== null) {
+            $this->error('Verification is unavailable during adoption. Check resilient-storage:adoption-status.');
+
+            return self::FAILURE;
+        }
+        if (! AdoptionLayout::matchesNamespace($logicalDisk, $state->adoptedNamespace)) {
+            $this->error('Restore the adopted storage mapping before verifying this disk.');
+
+            return self::FAILURE;
+        }
         $source = $state->activeBackend;
         $target = $mapping->oppositeOf($source);
         $prefix = $this->option('prefix');

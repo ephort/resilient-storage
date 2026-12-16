@@ -1,12 +1,14 @@
 <?php
 
 use Carbon\CarbonImmutable;
+use Ephort\ResilientStorage\Adoption\AdoptionLayout;
 use Ephort\ResilientStorage\Enums\BackendRole;
 use Ephort\ResilientStorage\Enums\DesiredObjectState;
 use Ephort\ResilientStorage\Enums\ReplicationOperationType;
 use Ephort\ResilientStorage\Enums\ReplicationStatus;
 use Ephort\ResilientStorage\Events\StorageAuthenticationFailed;
 use Ephort\ResilientStorage\Events\StorageReplicationPermanentlyFailed;
+use Ephort\ResilientStorage\Exceptions\InvalidLogicalDiskMappingException;
 use Ephort\ResilientStorage\Exceptions\InvalidStorageConfigurationException;
 use Ephort\ResilientStorage\Exceptions\NoStorageBackendAvailableException;
 use Ephort\ResilientStorage\Exceptions\StorageAuthenticationException;
@@ -18,7 +20,9 @@ use Ephort\ResilientStorage\Jobs\ReplicateStorageOperation;
 use Ephort\ResilientStorage\Models\FailoverState;
 use Ephort\ResilientStorage\Models\ObjectState;
 use Ephort\ResilientStorage\Models\ReplicationOperation;
+use Ephort\ResilientStorage\Replication\RcloneConfigurationFactory;
 use Ephort\ResilientStorage\State\BackendFailureClassifier;
+use Ephort\ResilientStorage\State\ReplicationAdmission;
 use Ephort\ResilientStorage\State\ReplicationOutbox;
 use Ephort\ResilientStorage\State\StorageStateManager;
 use Ephort\ResilientStorage\Support\LogicalDiskMapping;
@@ -28,6 +32,7 @@ use Illuminate\Contracts\Cache\Factory;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Str;
 use League\Flysystem\Config;
 use League\Flysystem\UnableToDeleteFile;
 use League\Flysystem\UnableToReadFile;
@@ -280,6 +285,52 @@ it('rejects visibility that conflicts with a bucket policy', function (): void {
         'public/private-directory',
         new Config([Config::OPTION_DIRECTORY_VISIBILITY => Visibility::PRIVATE]),
     ))->toThrow(InvalidStorageConfigurationException::class, 'conflicts with bucket policy')
+        ->and($context['preferred']->callCount(FaultingFilesystemAdapter::CREATE_DIRECTORY))->toBe(0);
+});
+
+it('blocks directory markers during adoption before calling the provider', function (): void {
+    $context = mutationBehaviorFilesystem();
+    FailoverState::sole()->update(['adoption_uuid' => (string) Str::uuid()]);
+
+    expect(fn () => $context['filesystem']->createDirectory('archive', new Config))
+        ->toThrow(InvalidStorageConfigurationException::class, 'adoption')
+        ->and($context['preferred']->callCount(FaultingFilesystemAdapter::CREATE_DIRECTORY))->toBe(0);
+});
+
+it('cannot reuse adopted readiness or history for a different root under the same backend name', function (): void {
+    $context = mutationBehaviorFilesystem(fallbackReady: true);
+    config()->set('filesystems.disks', [
+        'documents' => ['driver' => 'resilient', 'preferred' => 'documents-primary', 'fallback' => 'documents-fallback'],
+        'documents-primary' => ['driver' => 's3', 'bucket' => 'originals'],
+        'documents-fallback' => ['driver' => 's3', 'bucket' => 'replicas'],
+    ]);
+    $layout = new AdoptionLayout('documents', app(RcloneConfigurationFactory::class));
+    $state = FailoverState::sole();
+    $state->update(['adopted_namespace' => $layout->namespaceFingerprint]);
+    $disk = $context['filesystem'];
+    $disk->write('doc', 'original', new Config);
+    $operation = ReplicationOperation::sole();
+    $operation->update(['status' => ReplicationStatus::Pending]);
+    config()->set('filesystems.disks.documents-fallback.root', 'different');
+
+    expect(fn () => $disk->read('doc'))->toThrow(InvalidStorageConfigurationException::class)
+        ->and(fn () => $disk->delete('doc'))->toThrow(InvalidLogicalDiskMappingException::class)
+        ->and(fn () => $context['states']->failOver($context['mapping'], $state->epoch))->toThrow(InvalidLogicalDiskMappingException::class)
+        ->and(ReplicationAdmission::candidates(CarbonImmutable::now(), 1))->toBe([])
+        ->and(ReplicationAdmission::reserve($operation->uuid, CarbonImmutable::now()))->toBeFalse()
+        ->and(ObjectState::sole()->generation)->toBe(1);
+
+    config()->set('filesystems.disks.documents-fallback.root', null);
+    expect($disk->read('doc'))->toBe('original')
+        ->and(ReplicationAdmission::candidates(CarbonImmutable::now(), 1))->toBe([$operation->uuid]);
+});
+
+it('cannot create untracked directory markers after adoption', function (): void {
+    $context = mutationBehaviorFilesystem();
+    FailoverState::sole()->update(['adopted_namespace' => hash('sha256', 'fixture')]);
+
+    expect(fn () => $context['filesystem']->createDirectory('archive', new Config))
+        ->toThrow(InvalidStorageConfigurationException::class, 'implicit directories')
         ->and($context['preferred']->callCount(FaultingFilesystemAdapter::CREATE_DIRECTORY))->toBe(0);
 });
 
@@ -702,6 +753,24 @@ it('changes visibility through a replicated generation while preserving content 
             'visibility' => Visibility::PRIVATE,
             'content_type' => 'image/jpeg',
         ]);
+});
+
+it('carries adopted headers through visibility changes and moves with explicit overrides', function (): void {
+    $context = mutationBehaviorFilesystem();
+    $disk = $context['filesystem'];
+    $disk->write('original.txt', 'bytes', new Config);
+    $headers = ['CacheControl' => 'private', 'ContentDisposition' => 'attachment', 'ContentLanguage' => 'en'];
+    ReplicationOperation::sole()->update(['object_metadata' => ['headers' => $headers]]);
+    $disk->setVisibility('original.txt', Visibility::PRIVATE);
+    $disk->setVisibility('original.txt', Visibility::PRIVATE);
+    $disk->move('original.txt', 'moved.txt', new Config(['ContentLanguage' => 'da', 'Metadata' => ['owner' => 'test']]));
+
+    foreach (['preferred', 'fallback'] as $side) {
+        expect($context[$side]->capturedWriteConfigs('original.txt')[2])->toMatchArray($headers)
+            ->and($context[$side]->capturedWriteConfigs('moved.txt')[0])->toMatchArray(['ContentLanguage' => 'da'] + $headers);
+    }
+    expect(ReplicationOperation::where('path', 'moved.txt')->sole()->object_metadata['headers'])
+        ->toEqual(['ContentLanguage' => 'da'] + $headers);
 });
 
 it('preserves durable custom metadata through copy and visibility generations', function (): void {

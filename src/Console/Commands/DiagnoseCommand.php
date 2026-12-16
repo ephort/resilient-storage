@@ -4,6 +4,7 @@ namespace Ephort\ResilientStorage\Console\Commands;
 
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Ephort\ResilientStorage\Adoption\AdoptionLayout;
 use Ephort\ResilientStorage\Contracts\ReplicationExecutor;
 use Ephort\ResilientStorage\Contracts\StorageHealthProbe;
 use Ephort\ResilientStorage\Enums\BackendRole;
@@ -114,12 +115,12 @@ final class DiagnoseCommand extends Command
 
                     continue;
                 }
-                $physicalDisks = [...$physicalDisks, $mapping->preferredBackend, $mapping->fallbackBackend];
-
                 if ($state->preferred_backend !== $mapping->preferredBackend
+                    || ! AdoptionLayout::matchesNamespace($logicalDisk, $state->adopted_namespace ?? null)
                     || $state->fallback_backend !== $mapping->fallbackBackend) {
                     throw new RuntimeException("Durable mapping for [{$logicalDisk}] does not match configuration.");
                 }
+                $physicalDisks = [...$physicalDisks, $mapping->preferredBackend, $mapping->fallbackBackend];
 
                 if ($state->fallback_ready && ($state->last_verified_epoch === null || $state->last_verified_at === null)) {
                     throw new RuntimeException("Fallback readiness for [{$logicalDisk}] has no recorded verification.");
@@ -129,7 +130,9 @@ final class DiagnoseCommand extends Command
                 $filesystems->disk($logicalDisk);
                 $this->components->info("Configuration and initialized state checked for [{$logicalDisk}].");
 
-                if (! $state->fallback_ready) {
+                if ($state->isAdopting()) {
+                    $this->components->warn("Adoption holds the write freeze for [{$logicalDisk}]. Check resilient-storage:adoption-status {$logicalDisk}");
+                } elseif (! $state->fallback_ready) {
                     $this->components->warn("Fallback for [{$logicalDisk}] is not verified ready. Complete replication/onboarding, then run: php artisan resilient-storage:verify {$logicalDisk}");
                 }
             } catch (QueryException) {
@@ -197,6 +200,10 @@ final class DiagnoseCommand extends Command
             ? max(0, $now->getTimestamp() - CarbonImmutable::parse($oldest)->getTimestamp()).'s'
             : 'n/a';
         $this->line("Backlog [{$disk}]: pending={$total}, oldest pending age={$age}.");
+        $checkpoint = $state->recovery_checkpoint;
+        if ($checkpoint !== null && $checkpoint['epoch'] === $state->epoch) {
+            $this->line("Failback verification [{$disk}]: checked={$checkpoint['count']}.");
+        }
 
         foreach (BackendRole::cases() as $backend) {
             $role = $backend->value;

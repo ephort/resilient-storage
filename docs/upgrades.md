@@ -16,6 +16,12 @@ Published migrations remain supported and must retain canonical filenames. Never
 
 Table names and the database connection may be configured before initial installation. Changing either later requires an application-owned migration and a coordinated configuration deployment.
 
+## From 1.0.x to 1.1 (development)
+
+Run the upgrade checklist even if you have no historical objects. Migration `000008` adds adoption runs, temporary work items, operation ownership and disk verification state. It does not scan buckets or change application routing. Existing installations need no new environment settings, workers or schedules.
+
+Before [starting adoption](adoption.md), confirm that every writer and worker runs the upgraded code. Do not downgrade during a run, including while paused or blocked. Rolling back a migration cannot reverse remote metadata changes. After adoption, keep the schema and managed history: automatic failback depends on them.
+
 ## Upgrade checklist
 
 1. Drain/stop package workers and pause package schedules using the deployment's normal process management.

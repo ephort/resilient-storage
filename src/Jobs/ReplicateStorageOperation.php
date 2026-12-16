@@ -3,6 +3,8 @@
 namespace Ephort\ResilientStorage\Jobs;
 
 use Carbon\CarbonImmutable;
+use Closure;
+use Ephort\ResilientStorage\Adoption\AdoptionReplication;
 use Ephort\ResilientStorage\Contracts\ReplicationExecutor;
 use Ephort\ResilientStorage\Enums\BackendRole;
 use Ephort\ResilientStorage\Enums\ProviderFailure;
@@ -20,11 +22,13 @@ use Ephort\ResilientStorage\State\ProviderRecovery;
 use Ephort\ResilientStorage\State\ReplicationAdmission;
 use Ephort\ResilientStorage\State\ReplicationOutbox;
 use Ephort\ResilientStorage\Support\SensitiveMessageSanitizer;
+use Ephort\ResilientStorage\Support\StorageJobDispatcher;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Jobs\RedisJob;
 use Throwable;
 
 final class ReplicateStorageOperation implements ShouldQueue
@@ -74,8 +78,13 @@ final class ReplicateStorageOperation implements ShouldQueue
         }
 
         try {
-            $outbox->applyAndComplete(
+            $adopted = $outbox->applyAndComplete(
                 lease: $lease,
+                createOnly: function (ReplicationOperation $operation, Closure $guard): ReplicationOperation {
+                    $this->container()->make(AdoptionReplication::class)->copy($operation, $guard);
+
+                    return $operation;
+                },
                 callback: function (ReplicationOperation $operation) use ($executor): void {
                     try {
                         $result = match ($operation->operation_type) {
@@ -190,6 +199,14 @@ final class ReplicateStorageOperation implements ShouldQueue
                     context: ['reason' => $error],
                 ));
             }
+
+            return;
+        }
+
+        if ($adopted instanceof ReplicationOperation && $adopted->adoption_uuid !== null && $this->job instanceof RedisJob) {
+            $this->container()->make(StorageJobDispatcher::class)->refillAdoption(
+                $adopted->logical_disk, $adopted->adoption_uuid, reconcile: true,
+            );
         }
     }
 

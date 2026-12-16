@@ -29,6 +29,8 @@ final readonly class StorageState
         public ?int $lastVerifiedEpoch,
         public ?CarbonImmutable $lastVerifiedAt,
         public ?CarbonImmutable $recoveryStartedAt,
+        public ?string $adoptionUuid = null,
+        public ?string $adoptedNamespace = null,
     ) {}
 
     public static function fromModel(FailoverState $state): self
@@ -54,6 +56,8 @@ final readonly class StorageState
             lastVerifiedEpoch: $state->last_verified_epoch,
             lastVerifiedAt: $state->last_verified_at?->toImmutable(),
             recoveryStartedAt: $state->recovery_started_at?->toImmutable(),
+            adoptionUuid: $state->adoption_uuid ?? null,
+            adoptedNamespace: $state->adopted_namespace ?? null,
         );
     }
 }

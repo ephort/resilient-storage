@@ -8,6 +8,8 @@ Reads use the durable active backend. Genuine object absence does not trigger fa
 
 Failback is sticky: preferred health must recover, replication backlog must drain, full one-way verification must pass, and the final state transition must succeed atomically.
 
+On [adopted disks](adoption.md), automatic failback compares both inventories and streams the contents of both copies against current managed history. The replication queue advances up to 32 pairs per job with a soft 64 MiB limit per side; a single larger object may proceed. A sweep can resume a lost delivery. `resilient-storage:diagnose --no-probe` reports checkpoint counts. A write invalidates progress, so busy applications may need a quiet window for cutover. Manual `verify` still uses the configured executor.
+
 ## Workers
 
 Run `php artisan resilient-storage:work` for replication and `php artisan resilient-storage:work --role=health` for health checks. These commands configure queue and worker timeouts without application queue edits. See [native bootstrap](native-bootstrap.md) for overrides.
