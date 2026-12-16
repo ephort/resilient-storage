@@ -66,6 +66,8 @@ it('preserves nested defaults when registering partial consumer configuration', 
             'failover_states' => 'resilient_storage_failover_states',
             'object_states' => 'resilient_storage_object_states',
             'replication_operations' => 'resilient_storage_replication_operations',
+            'adoptions' => 'resilient_storage_adoptions',
+            'adoption_items' => 'resilient_storage_adoption_items',
         ])->and(config('resilient-storage.queue.name'))->toBe('storage-replication');
 });
 
@@ -167,10 +169,10 @@ it('repeatedly publishes, runs, and rolls back canonical migrations', function (
     }
 
     // Assert
-    expect($sourceFiles)->toHaveCount(7)
+    expect($sourceFiles)->toHaveCount(8)
         ->and($firstPublication)->toBe($publishedFiles)
-        ->and($createdTables)->toBe([true, true, true])
-        ->and($rolledBackTables)->toBe([false, false, false])
+        ->and($createdTables)->toBe(array_fill(0, count($tables), true))
+        ->and($rolledBackTables)->toBe(array_fill(0, count($tables), false))
         ->and($secondPublication)->toBe($publishedFiles);
 });
 

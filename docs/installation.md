@@ -124,7 +124,9 @@ The callback runs only after the outer transaction commits. A storage failure ca
 
 ## Existing files
 
-In-place adoption of populated buckets is unsupported. `initialize` creates disk state, not object history. Even if `verify` passes for two identical legacy copies, a deferred delete will refuse to remove an object without a recorded generation.
+For a populated preferred bucket, see [Adopting existing S3 files (1.1 development)](adoption.md) before changing routing. In-place adoption requires a write freeze and rewrites primary object metadata. Neither `initialize` nor `verify` creates the object history needed for deferred deletes.
+
+### Migrating through the application
 
 Keep existing files on their original disk and use a new resilient disk for future uploads, or migrate through the application:
 

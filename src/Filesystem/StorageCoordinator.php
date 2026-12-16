@@ -4,6 +4,7 @@ namespace Ephort\ResilientStorage\Filesystem;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use Ephort\ResilientStorage\Adoption\AdoptionLayout;
 use Ephort\ResilientStorage\Enums\BackendFailureType;
 use Ephort\ResilientStorage\Enums\BackendOperation;
 use Ephort\ResilientStorage\Enums\BackendRole;
@@ -204,6 +205,14 @@ final class StorageCoordinator
         $this->assertApplicationPath($path);
         $this->validateVisibilityOptions($config);
         $this->withMutationLock(function () use ($path, $config): void {
+            // Directory markers bypass the replication outbox's mutation guard.
+            $state = $this->states->current($this->mapping->logicalDisk);
+            if ($state->adoptionUuid !== null) {
+                throw new InvalidStorageConfigurationException('Storage mutations are paused during adoption.');
+            }
+            if ($state->adoptedNamespace !== null) {
+                throw new InvalidStorageConfigurationException('Adopted S3 disks use implicit directories. Write a file under the desired prefix.');
+            }
             $this->readOperation(
                 path: $path,
                 operation: BackendOperation::Write,
@@ -392,6 +401,9 @@ final class StorageCoordinator
     private function readOperation(string $path, BackendOperation $operation, Closure $callback): mixed
     {
         $state = $this->states->current($this->mapping->logicalDisk);
+        if (! AdoptionLayout::matchesNamespace($this->mapping->logicalDisk, $state->adoptedNamespace)) {
+            throw new InvalidStorageConfigurationException('Restore the verified storage mapping before reading this adopted disk.');
+        }
         $backend = $state->activeBackend;
 
         $assertReadable = function (string $backend) use ($operation, $path): void {
@@ -905,15 +917,20 @@ final class StorageCoordinator
         return $config->withSetting('Metadata', [...$metadata, ...$mutation->identityMetadata()]);
     }
 
+    private const array PRESERVED_HEADERS = ['CacheControl', 'ContentDisposition', 'ContentEncoding', 'ContentLanguage'];
+
     private function withDeclaredMetadata(Config $config, string $path): Config
     {
-        if ($config->get('Metadata') !== null) {
-            return $config;
+        $declared = $this->outbox->declaredObjectMetadata($this->mapping->logicalDisk, $path);
+        foreach (self::PRESERVED_HEADERS as $name) {
+            $value = $declared['headers'][$name] ?? null;
+            if (is_string($value) && $config->get($name) === null) {
+                $config = $config->withSetting($name, $value);
+            }
         }
+        $metadata = $declared['metadata'] ?? null;
 
-        $metadata = $this->outbox->declaredObjectMetadata($this->mapping->logicalDisk, $path)['metadata'] ?? null;
-
-        return is_array($metadata) && $metadata !== []
+        return $config->get('Metadata') === null && is_array($metadata) && $metadata !== []
             ? $config->withSetting('Metadata', $metadata)
             : $config;
     }
@@ -921,6 +938,13 @@ final class StorageCoordinator
     /** @return array<string, mixed> */
     private function durableMetadata(Config $config): array
     {
+        $headers = [];
+        foreach (self::PRESERVED_HEADERS as $name) {
+            $value = $config->get($name);
+            if (is_string($value) && $value !== '') {
+                $headers[$name] = $value;
+            }
+        }
         $metadata = $config->get('Metadata', []);
         $metadata = is_array($metadata)
             ? array_filter($metadata, fn (mixed $value, mixed $key): bool => is_string($key)
@@ -932,6 +956,7 @@ final class StorageCoordinator
             'visibility' => $config->get(Config::OPTION_VISIBILITY),
             'mime_type' => $config->get('mimetype'),
             'content_type' => $config->get('ContentType'),
+            'headers' => $headers === [] ? null : $headers,
             'metadata' => $metadata === [] ? null : $metadata,
         ], fn (mixed $value): bool => $value !== null && $value !== '');
     }

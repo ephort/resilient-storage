@@ -17,6 +17,9 @@ use Illuminate\Database\Eloquent\Model;
  * @property CarbonInterface|null $recovery_started_at
  * @property int $epoch
  * @property bool $fallback_ready
+ * @property string|null $adoption_uuid
+ * @property string|null $adopted_namespace
+ * @property array{epoch:int,primary:?string,fallback:?string,count:int,complete:bool}|null $recovery_checkpoint
  * @property CarbonInterface|null $preferred_last_success_at
  * @property CarbonInterface|null $preferred_last_failure_at
  * @property int $preferred_consecutive_successes
@@ -60,6 +63,9 @@ final class FailoverState extends Model
 {
     protected $dateFormat = 'Y-m-d H:i:s.u';
 
+    /** @var list<string> Raw cursors can contain private object keys. */
+    protected $hidden = ['recovery_checkpoint'];
+
     /** @var list<string> */
     protected $fillable = [
         'logical_disk',
@@ -70,6 +76,9 @@ final class FailoverState extends Model
         'recovery_started_at',
         'epoch',
         'fallback_ready',
+        'adoption_uuid',
+        'adopted_namespace',
+        'recovery_checkpoint',
         'preferred_last_success_at',
         'preferred_last_failure_at',
         'preferred_consecutive_successes',
@@ -110,6 +119,12 @@ final class FailoverState extends Model
         'fallback_probe_successes' => 0,
     ];
 
+    public function isAdopting(): bool
+    {
+        // Older installations may not have the adoption column yet.
+        return isset($this->adoption_uuid);
+    }
+
     public function getConnectionName(): ?string
     {
         $connection = config('resilient-storage.database.connection');
@@ -127,6 +142,7 @@ final class FailoverState extends Model
     {
         return [
             'recovery_phase' => RecoveryPhase::class,
+            'recovery_checkpoint' => 'array',
             'recovery_started_at' => 'datetime',
             'epoch' => 'integer',
             'fallback_ready' => 'boolean',

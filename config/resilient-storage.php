@@ -9,6 +9,8 @@ return [
             'failover_states' => env('RESILIENT_STORAGE_FAILOVER_STATES_TABLE', 'resilient_storage_failover_states'),
             'object_states' => env('RESILIENT_STORAGE_OBJECT_STATES_TABLE', 'resilient_storage_object_states'),
             'replication_operations' => env('RESILIENT_STORAGE_REPLICATION_OPERATIONS_TABLE', 'resilient_storage_replication_operations'),
+            'adoptions' => 'resilient_storage_adoptions',
+            'adoption_items' => 'resilient_storage_adoption_items',
         ],
     ],
 
@@ -59,6 +61,11 @@ return [
         'circuit_cooldown' => (int) env('RESILIENT_STORAGE_CIRCUIT_COOLDOWN', 60),
         'probe' => null,
         'probe_prefix' => '.resilient-storage/probes',
+    ],
+
+    // Explicit provider capability declarations, keyed by physical disk. See docs/adoption.md.
+    'adoption' => [
+        'backends' => [],
     ],
 
     'visibility' => [

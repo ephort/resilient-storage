@@ -11,6 +11,7 @@ use Ephort\ResilientStorage\Enums\StateTransitionOutcome;
 use Ephort\ResilientStorage\Events\StorageMaintenanceFailed;
 use Ephort\ResilientStorage\Events\StorageRecoveryStarted;
 use Ephort\ResilientStorage\Health\HealthProbeResult;
+use Ephort\ResilientStorage\Models\Adoption;
 use Ephort\ResilientStorage\State\ReplicationOutbox;
 use Ephort\ResilientStorage\State\StorageStateManager;
 use Ephort\ResilientStorage\Support\LogicalDiskMapping;
@@ -93,6 +94,14 @@ final class MonitorStorageHealth implements ShouldQueue
 
         $observedAt = CarbonImmutable::now();
         $state = $states->current($mapping->logicalDisk);
+        if ($state->adoptionUuid !== null) {
+            if (Adoption::query()->useWritePdo()->whereKey($state->adoptionUuid)
+                ->whereIn('status', ['running', 'verifying'])->where('waiting_for_probe', true)->exists()) {
+                $jobs->dispatchAdoptionVerification($mapping->logicalDisk, $state->adoptionUuid);
+            }
+
+            return;
+        }
         $preferredHealthy = $state->preferredConsecutiveFailures === 0
             && $state->preferredCircuitOpenUntil?->isAfter($observedAt) !== true;
 

@@ -56,6 +56,8 @@ it('creates no package rows during application boot or migration', function (): 
         'failover_states' => 0,
         'object_states' => 0,
         'replication_operations' => 0,
+        'adoptions' => 0,
+        'adoption_items' => 0,
     ]);
 });
 
@@ -91,7 +93,7 @@ it('uses InnoDB for every consistency table', function (): void {
         ->pluck('engine', 'name');
 
     // Assert
-    expect($engines)->toHaveCount(3);
+    expect($engines)->toHaveCount(count($tables));
 
     foreach ($tables as $table) {
         expect(strtolower($engines[$table]))->toBe('innodb');
@@ -106,7 +108,7 @@ it('creates every documented schema column', function (): void {
     // Act
     $hasFailoverColumns = Schema::hasColumns($tables['failover_states'], [
         'id', 'logical_disk', 'preferred_backend', 'fallback_backend', 'active_backend', 'recovery_phase',
-        'recovery_started_at', 'epoch',
+        'recovery_started_at', 'epoch', 'adoption_uuid', 'adopted_namespace', 'recovery_checkpoint',
         'fallback_ready', 'preferred_last_success_at', 'preferred_last_failure_at',
         'preferred_consecutive_successes', 'preferred_consecutive_failures', 'preferred_circuit_open_until',
         'fallback_last_success_at', 'fallback_last_failure_at', 'fallback_consecutive_successes',
@@ -188,6 +190,8 @@ it('uses the configured connection and table names', function (): void {
         'resilient-storage.database.tables.failover_states' => 'custom_failover_states',
         'resilient-storage.database.tables.object_states' => 'custom_object_states',
         'resilient-storage.database.tables.replication_operations' => 'custom_replication_operations',
+        'resilient-storage.database.tables.adoptions' => 'custom_adoptions',
+        'resilient-storage.database.tables.adoption_items' => 'custom_adoption_items',
     ]);
 
     // Act
@@ -196,7 +200,9 @@ it('uses the configured connection and table names', function (): void {
     // Assert
     expect(Schema::connection('resilient-test')->hasTable('custom_failover_states'))->toBeTrue()
         ->and(Schema::connection('resilient-test')->hasTable('custom_object_states'))->toBeTrue()
-        ->and(Schema::connection('resilient-test')->hasTable('custom_replication_operations'))->toBeTrue();
+        ->and(Schema::connection('resilient-test')->hasTable('custom_replication_operations'))->toBeTrue()
+        ->and(Schema::connection('resilient-test')->hasTable('custom_adoptions'))->toBeTrue()
+        ->and(Schema::connection('resilient-test')->hasTable('custom_adoption_items'))->toBeTrue();
 });
 
 it('respects pretend mode on the configured connection', function (): void {

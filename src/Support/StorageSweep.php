@@ -3,6 +3,9 @@
 namespace Ephort\ResilientStorage\Support;
 
 use Carbon\CarbonImmutable;
+use Ephort\ResilientStorage\Adoption\AdoptionCoordinator;
+use Ephort\ResilientStorage\Adoption\AdoptionVerification;
+use Ephort\ResilientStorage\Adoption\ReadFailure;
 use Ephort\ResilientStorage\Contracts\ReplicationExecutor;
 use Ephort\ResilientStorage\Enums\BackendRole;
 use Ephort\ResilientStorage\Enums\RecoveryPhase;
@@ -141,7 +144,32 @@ final readonly class StorageSweep
             }
         }
 
-        $this->reportDelays($at);
+        $states = FailoverState::query()->useWritePdo()->get();
+        $this->reportDelays($at, $states);
+        $remaining = min($limit, AdoptionCoordinator::MAX_TRANSFERS);
+        foreach ($states as $state) {
+            if (($state->adoption_uuid ?? null) === null) {
+                continue;
+            }
+            try {
+                $coordinator = app(AdoptionCoordinator::class);
+                $coordinator->reconcile($state->logical_disk, $state->adoption_uuid);
+                try {
+                    $coordinator->discover($state->logical_disk, $state->adoption_uuid);
+                } catch (ReadFailure) {
+                    // Already checkpointed items can still drain if the run and providers allow it.
+                    Log::warning('Adoption listing interrupted; checkpoint retained.', ['disk' => $state->logical_disk]);
+                }
+                if (app(AdoptionVerification::class)->advance($state->logical_disk, $state->adoption_uuid)) {
+                    continue;
+                }
+                while ($remaining > 0 && $this->jobs->dispatchAdoption($state->logical_disk, $state->adoption_uuid, $coordinator)) {
+                    $remaining--;
+                }
+            } catch (Throwable) {
+                Log::warning('Adoption sweep interrupted; checkpoint retained.', ['disk' => $state->logical_disk]);
+            }
+        }
 
         return new StorageSweepResult(
             replicationJobsDispatched: $replicationJobs,
@@ -151,7 +179,8 @@ final readonly class StorageSweep
         );
     }
 
-    private function reportDelays(CarbonImmutable $at): void
+    /** @param iterable<FailoverState> $states */
+    private function reportDelays(CarbonImmutable $at, iterable $states): void
     {
         $settings = RecoverySettings::validated();
         $stale = $at->subSeconds($settings['max_probe_gap_seconds']);
@@ -160,7 +189,7 @@ final readonly class StorageSweep
             ->groupBy('logical_disk')->toBase()
             ->selectRaw('logical_disk, COUNT(*) AS total, MIN(created_at) AS oldest')->get()->keyBy('logical_disk');
 
-        foreach (FailoverState::query()->get() as $state) {
+        foreach ($states as $state) {
             $sample = $pending->get($state->logical_disk);
             $count = (int) ($sample->total ?? 0);
             $issues = [];

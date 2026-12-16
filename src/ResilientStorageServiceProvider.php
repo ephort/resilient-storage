@@ -2,6 +2,8 @@
 
 namespace Ephort\ResilientStorage;
 
+use Ephort\ResilientStorage\Console\Commands\AdoptCommand;
+use Ephort\ResilientStorage\Console\Commands\AdoptionStatusCommand;
 use Ephort\ResilientStorage\Console\Commands\DiagnoseCommand;
 use Ephort\ResilientStorage\Console\Commands\InitializeCommand;
 use Ephort\ResilientStorage\Console\Commands\InstallCommand;
@@ -53,6 +55,13 @@ final class ResilientStorageServiceProvider extends ServiceProvider
 
         // Laravel skips package config merges when loading a cached configuration.
         $config = $this->app->make(Repository::class);
+        $tables = $config->get('resilient-storage.database.tables');
+        if (is_array($tables)) {
+            $config->set('resilient-storage.database.tables', $tables + [
+                'adoptions' => 'resilient_storage_adoptions',
+                'adoption_items' => 'resilient_storage_adoption_items',
+            ]);
+        }
         $health = $config->get('resilient-storage.health', []);
         if (is_array($health)) {
             $config->set('resilient-storage.health', $health + RecoverySettings::DEFAULTS);
@@ -113,6 +122,8 @@ final class ResilientStorageServiceProvider extends ServiceProvider
 
         if ($this->app->runningInConsole()) {
             $this->commands([
+                AdoptCommand::class,
+                AdoptionStatusCommand::class,
                 InstallCommand::class,
                 InitializeCommand::class,
                 MonitorCommand::class,

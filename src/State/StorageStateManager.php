@@ -3,6 +3,7 @@
 namespace Ephort\ResilientStorage\State;
 
 use Carbon\CarbonImmutable;
+use Ephort\ResilientStorage\Adoption\AdoptionLayout;
 use Ephort\ResilientStorage\Enums\BackendRole;
 use Ephort\ResilientStorage\Enums\ProviderFailure;
 use Ephort\ResilientStorage\Enums\RecoveryPhase;
@@ -14,6 +15,7 @@ use Ephort\ResilientStorage\Health\HealthProbeResult;
 use Ephort\ResilientStorage\Models\FailoverState;
 use Ephort\ResilientStorage\Models\ObjectState;
 use Ephort\ResilientStorage\Models\ReplicationOperation;
+use Ephort\ResilientStorage\Replication\RcloneConfigurationFactory;
 use Ephort\ResilientStorage\Support\LogicalDiskMapping;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
@@ -180,6 +182,10 @@ final class StorageStateManager
                 return $this->result(StateTransitionOutcome::StaleEpoch, $state);
             }
 
+            if ($ready && $state->isAdopting()) {
+                return $this->result(StateTransitionOutcome::InvalidPhase, $state);
+            }
+
             if ($state->fallback_ready === $ready) {
                 return $this->result(StateTransitionOutcome::NoChange, $state);
             }
@@ -205,7 +211,8 @@ final class StorageStateManager
                 return $this->result(StateTransitionOutcome::StaleEpoch, $state);
             }
 
-            if ($state->active_backend !== $mapping->preferredBackend || $state->recovery_phase !== RecoveryPhase::Idle) {
+            if ($state->isAdopting() || $state->active_backend !== $mapping->preferredBackend
+                || $state->recovery_phase !== RecoveryPhase::Idle) {
                 return $this->result(StateTransitionOutcome::InvalidPhase, $state);
             }
 
@@ -230,6 +237,10 @@ final class StorageStateManager
 
             if ($state->epoch !== $expectedEpoch) {
                 return $this->result(StateTransitionOutcome::StaleEpoch, $state);
+            }
+
+            if ($state->isAdopting()) {
+                return $this->result(StateTransitionOutcome::InvalidPhase, $state);
             }
 
             if ($state->active_backend === $mapping->fallbackBackend) {
@@ -331,6 +342,9 @@ final class StorageStateManager
             }
 
             $state->recovery_phase = RecoveryPhase::Verifying;
+            if (isset($state->adopted_namespace)) {
+                $state->recovery_checkpoint = null;
+            }
             $state->save();
 
             return $this->result(StateTransitionOutcome::Applied, $state);
@@ -357,6 +371,9 @@ final class StorageStateManager
                 return $this->result(StateTransitionOutcome::PreferredUnhealthy, $state);
             }
 
+            if (! $this->verifiedNamespace($state)) {
+                return $this->result(StateTransitionOutcome::VerificationMissing, $state);
+            }
             $state->recovery_phase = RecoveryPhase::Switching;
             $state->last_verified_epoch = $expectedEpoch;
             $state->last_verified_at = $at;
@@ -440,7 +457,7 @@ final class StorageStateManager
                 return $this->result(StateTransitionOutcome::BacklogNotEmpty, $state);
             }
 
-            if ($state->last_verified_epoch !== $expectedEpoch) {
+            if ($state->last_verified_epoch !== $expectedEpoch || ! $this->verifiedNamespace($state)) {
                 return $this->result(StateTransitionOutcome::VerificationMissing, $state);
             }
 
@@ -449,6 +466,9 @@ final class StorageStateManager
             }
 
             $state->active_backend = $mapping->preferredBackend;
+            if (isset($state->adopted_namespace)) {
+                $state->recovery_checkpoint = null;
+            }
             $state->recovery_phase = RecoveryPhase::Idle;
             $state->recovery_started_at = null;
             $state->epoch++;
@@ -513,9 +533,23 @@ final class StorageStateManager
         return $state->epoch === $expectedEpoch && ! $this->preferredIsUnhealthy($state, CarbonImmutable::now());
     }
 
+    private function verifiedNamespace(FailoverState $state): bool
+    {
+        if (! isset($state->adopted_namespace)) {
+            return true;
+        }
+        $checkpoint = $state->recovery_checkpoint;
+        $layout = new AdoptionLayout($state->logical_disk, app(RcloneConfigurationFactory::class));
+
+        return $checkpoint !== null && $checkpoint['epoch'] === $state->epoch && $checkpoint['complete']
+            && $layout->namespaceFingerprint === $state->adopted_namespace && $layout->mapping->automaticFailback;
+    }
+
     private function preferredIsUnhealthy(FailoverState $state, CarbonImmutable $at): bool
     {
-        return $state->preferred_suspended || $state->fallback_suspended
+        return $state->preferred_suspended || $state->fallback_suspended || $state->preferred_probing
+            || (isset($state->adopted_namespace) && ($state->fallback_probing
+                || ! ProviderRecovery::stable($state, BackendRole::Fallback, $at)))
             || ! ProviderRecovery::stable(state: $state, role: BackendRole::Preferred, at: $at, failback: true)
             || $state->preferred_consecutive_failures > 0
             || $state->preferred_circuit_open_until?->isAfter($at) === true;
@@ -539,6 +573,7 @@ final class StorageStateManager
     {
         if ($state->preferred_backend !== $mapping->preferredBackend
             || $state->fallback_backend !== $mapping->fallbackBackend
+            || ! AdoptionLayout::matchesNamespace($mapping->logicalDisk, $state->adopted_namespace ?? null)
             || ! in_array($state->active_backend, [$mapping->preferredBackend, $mapping->fallbackBackend], true)) {
             throw new InvalidLogicalDiskMappingException("Configured mapping for [{$mapping->logicalDisk}] does not match its durable state.");
         }

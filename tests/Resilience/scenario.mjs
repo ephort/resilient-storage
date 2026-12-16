@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createHash, randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -45,7 +46,8 @@ function advance(seconds) {
 
 async function proxy(path, body) {
     const response = await fetch(`${process.env.TOXIPROXY_URL}/proxies/${path}`, {
-        method: body ? 'POST' : 'DELETE', headers: { 'Content-Type': 'application/json' },
+        // Synchronous worker runs can outlast the proxy's idle keep-alive timeout.
+        method: body ? 'POST' : 'DELETE', headers: { 'Content-Type': 'application/json', Connection: 'close' },
         body: JSON.stringify(body), signal: AbortSignal.timeout(5000), redirect: 'error',
     })
     assert.ok(response.ok, `Proxy ${path}: ${response.status}`)
@@ -67,8 +69,13 @@ function tick(seconds = 60) {
     assert.equal(queued.health, 0)
     assert.equal(queued.failed, 0)
     if (queued.primary || queued.fallback) assert.equal(queued.replication, 0)
-    assert.ok(queued.replication <= 2, 'unexpected duplicate work')
-    for (let i = 0; i < queued.replication; i++) work('replication')
+    if (process.argv.includes('--adoption') && queued.replication) {
+        assert.ok(queued.replication <= 4, 'adoption delivery limit exceeded')
+        artisan('resilient-storage:work', '--stop-when-empty')
+    } else {
+        assert.ok(queued.replication <= 2, 'unexpected duplicate work')
+        for (let i = 0; i < queued.replication; i++) work('replication')
+    }
     const result = queued.replication ? inspect() : queued
     assert.equal(result.replication, 0)
     assert.equal(result.failed, 0)
@@ -90,13 +97,13 @@ function waiting(state, role, uuid) {
     assert.equal(state.replication, 0)
 }
 
-function replicated(uuid, generation, digest = null) {
+function replicated(uuid, generation, digest = null, attempts = 1) {
     const { operation, physical } = inspect('--physical')
     assert.equal(operation.uuid, uuid)
     assert.equal(operation.generation, generation)
     assert.equal(operation.operation_type, digest ? 'copy' : 'delete')
     assert.equal(operation.status, 'completed')
-    assert.equal(operation.attempts, 1)
+    assert.equal(operation.attempts, attempts)
     assert.equal(operation.execution_failures, 0)
     assert.deepEqual(physical, { primary: digest, fallback: digest })
 }
@@ -109,12 +116,170 @@ function writeGeneration() {
     return digest
 }
 
+async function adopt() {
+    const bytes = randomBytes(4096)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    storage('adoption-seed', bytes)
+    const before = inspect('--physical')
+    const headers = storage('adoption-headers')
+    assert.deepEqual(before.physical, { primary: digest, fallback: null })
+    assert.equal(before.operation, null)
+    artisan('resilient-storage:adopt', 'photos', '--dry-run', '--verify-content')
+    assert.deepEqual(inspect('--physical'), before)
+    assert.deepEqual(storage('adoption-headers'), headers)
+    assert.throws(() => artisan('resilient-storage:adopt', 'photos', '--no-interaction'), { status: 1 })
+    assert.deepEqual(inspect('--physical'), before)
+    assert.match(artisan('resilient-storage:adopt', 'photos', '--yes', '--no-interaction'), /Adoption running/)
+    artisan('resilient-storage:sweep')
+    assert.equal(inspect().replication, 4)
+    assert.equal(storage('adoption-drop-delivery'), 4)
+    advance(400)
+    artisan('resilient-storage:sweep')
+    assert.equal(inspect().replication, 4)
+    artisan('resilient-storage:adopt', 'photos', '--pause')
+    artisan('resilient-storage:work', '--stop-when-empty')
+    const paused = JSON.parse(artisan('resilient-storage:adoption-status', 'photos', '--json'))
+    assert.equal(paused.status, 'paused')
+    assert.equal(paused.fallback_ready, false)
+    assert.deepEqual(storage('adoption-headers'), headers)
+    artisan('resilient-storage:adopt', 'photos', '--resume', '--yes')
+    artisan('resilient-storage:sweep')
+    for (let i = 0; i < 4; i++) work('replication')
+    assert.throws(() => storage('adoption-crash-source'), { status: 86 })
+    assert.equal(inspect().operation, null)
+    const prepared = storage('adoption-headers')
+    assert.ok(prepared.Metadata['resilient-operation-uuid'])
+    assert.equal(storage('adoption-drop-delivery'), 4)
+    advance(600)
+    storage('adoption-expire-lock')
+    artisan('resilient-storage:sweep')
+    for (let i = 0; i < 4; i++) work('replication')
+    const pinned = inspect().operation
+    assert.equal(pinned.status, 'pending')
+    assert.equal(pinned.uuid, prepared.Metadata['resilient-operation-uuid'])
+    assert.throws(() => storage('adoption-crash-target'), { status: 87 })
+    const created = inspect('--physical')
+    assert.equal(created.operation.status, 'processing')
+    assert.deepEqual(created.physical, { primary: digest, fallback: digest })
+    assert.equal(storage('adoption-drop-delivery'), 4)
+    advance(600)
+    storage('adoption-expire-lock')
+    console.log('Adoption: interrupted workers after each remote write, before database commit')
+    await connect('fallback', false)
+    assert.equal(tick().fallback, true)
+    const interrupted = tick(100 * 86400)
+    assert.equal(interrupted.ready, false)
+    assert.equal(interrupted.operation.uuid, pinned.uuid)
+    assert.equal(interrupted.operation.attempts, 1)
+    assert.equal(interrupted.operation.execution_failures, 0)
+    assert.equal(storage('adoption-headers').Metadata['resilient-operation-uuid'], pinned.uuid)
+    console.log('Adoption: dry run, lost Redis delivery, pause and 100-day fallback outage passed')
+
+    await connect('fallback', true)
+    for (let minute = 0; minute < 5; minute++) assert.equal(tick().fallback, true)
+    for (let minute = 0; minute < 6; minute++) {
+        const state = tick()
+        const progress = storage('adoption-run')
+        assert.notEqual(progress.status, 'blocked', JSON.stringify(progress))
+        if (state.ready) {
+            console.log(`Adoption: 65 objects ready in ${minute + 1} eligible sweeps`)
+            break
+        }
+    }
+    const final = inspect('--physical')
+    assert.equal(final.ready, true)
+    assert.equal(final.epoch, final.verified)
+    assert.deepEqual(storage('adoption-run'), { status: 'completed', completed_count: 65, verified_count: 65, blocked_reason: null })
+    assert.equal(final.operation.uuid, pinned.uuid)
+    replicated(final.operation.uuid, 1, digest, 2)
+    const after = storage('adoption-headers')
+    assert.equal(after.CacheControl, headers.CacheControl)
+    assert.equal(after.ContentType, headers.ContentType)
+    assert.equal(after.Metadata.owner, 'fixture')
+    assert.equal(after.Metadata['resilient-operation-uuid'], final.operation.uuid)
+    assert.equal(after.Metadata['resilient-checksum'], digest)
+    console.log('Adoption: verified historical generation and metadata on both gateways')
+    const managed = storage('adoption-snapshot')
+    assert.equal(managed.primary.length, 65)
+    assert.equal(managed.fallback.length, 65)
+    artisan('resilient-storage:adopt', 'photos', '--dry-run', '--verify-content')
+    artisan('resilient-storage:adopt', 'photos', '--yes')
+    storage('adoption-add-extra')
+    for (let minute = 0; minute < 4; minute++) {
+        assert.equal(tick().ready, false)
+        if (storage('adoption-run').status === 'blocked') break
+    }
+    const blocked = JSON.parse(artisan('resilient-storage:adoption-status', 'photos', '--json'))
+    assert.equal(blocked.status, 'blocked')
+    assert.equal(blocked.completed_count, 65)
+    assert.match(blocked.suggestion, /both inventories/)
+    storage('adoption-remove-extra')
+    artisan('resilient-storage:adopt', 'photos', '--retry-failed', '--yes')
+    const retry = JSON.parse(artisan('resilient-storage:adoption-status', 'photos', '--json'))
+    assert.equal(retry.epoch, blocked.epoch)
+    assert.equal(retry.verified_count, 0)
+    console.log('Fallback-only object blocked readiness; public retry retained the run')
+    for (let minute = 0; minute < 4; minute++) {
+        if (tick().ready) break
+    }
+    assert.equal(inspect().ready, true)
+    assert.equal(storage('adoption-run').verified_count, 65)
+    assert.deepEqual(storage('adoption-snapshot'), managed)
+    console.log('Repeated adoption: all identities, bytes and modification times unchanged')
+    return digest
+}
+
+async function scale() {
+    const status = () => JSON.parse(artisan('resilient-storage:adoption-status', 'photos', '--json'))
+    artisan('resilient-storage:adopt', 'photos', '--yes')
+    for (let i = 0; i < 10 && !inspect().ready; i++) tick()
+    assert.equal(inspect().ready, true)
+    assert.equal(storage('adoption-run').verified_count, 0)
+    writeGeneration()
+    const managed = inspect().operation
+    assert.equal(managed.status, 'completed')
+    assert.equal(storage('adoption-scale'), 1000)
+    artisan('resilient-storage:adopt', 'photos', '--dry-run')
+    artisan('resilient-storage:adopt', 'photos', '--yes')
+    for (const count of [500, 1000, 1000]) {
+        artisan('resilient-storage:sweep')
+        assert.equal(status().discovered_count, count)
+        assert.equal(inspect().replication, 4)
+    }
+    const started = Date.now()
+    const worker = promisify(execFile)
+    for (let round = 1; round <= 30; round++) {
+        const queued = inspect()
+        assert.ok(queued.replication <= 4)
+        if (queued.replication) {
+            const workers = await Promise.allSettled(Array.from({ length: 4 }, () =>
+                worker('php', ['artisan', 'resilient-storage:work', '--stop-when-empty'],
+                    { env, timeout: 600000, maxBuffer: 8 * 1024 * 1024 })))
+            for (const result of workers) if (result.status === 'rejected') throw result.reason
+        }
+        const progress = status()
+        assert.notEqual(progress.status, 'blocked', progress.suggestion)
+        assert.equal(inspect().failed, 0)
+        console.log(`Scale round ${round}: completed=${progress.completed_count}, verified=${progress.verified_count}`)
+        advance(60)
+        artisan('resilient-storage:monitor')
+        work('health')
+        artisan('resilient-storage:sweep')
+        if (inspect().ready) break
+    }
+    assert.equal(inspect().ready, true)
+    assert.equal(inspect().operation.uuid, managed.uuid)
+    assert.deepEqual(storage('adoption-run'), { status: 'completed', completed_count: 1001, verified_count: 1001, blocked_reason: null })
+    console.log(`Scale: 1001 objects verified in ${(Date.now() - started) / 1000}s after admission`)
+}
+
 async function exercise() {
     const initial = tick()
     assert.equal(initial.successes, 1)
-    const original = writeGeneration()
+    const adoption = process.argv.includes('--adoption')
+    const original = adoption ? await adopt() : writeGeneration()
     assert.equal(inspect().operation.status, 'completed')
-    artisan('resilient-storage:verify', 'photos')
+    if (!adoption) artisan('resilient-storage:verify', 'photos')
     await connect('primary', false)
     assert.equal(tick().primary, true)
     assert.equal(storage('get'), original)
@@ -147,7 +312,27 @@ async function exercise() {
     console.log('Flapping reset the window; rclone copied the current generation at 300 seconds')
 
     for (let minute = 6; minute < 15; minute++) assert.equal(tick().active, 'fallback')
-    const recovered = tick()
+    let recovered
+    if (adoption) {
+        advance(60)
+        artisan('resilient-storage:monitor')
+        work('health')
+        work('replication')
+        const partial = inspect()
+        assert.equal(partial.active, 'fallback')
+        assert.ok(partial.checked > 0 && partial.checked <= 32)
+        assert.equal(storage('adoption-drop-delivery'), 1)
+        artisan('resilient-storage:sweep')
+        work('replication')
+        assert.ok(inspect().checked > partial.checked, 'worker restarted the inventory')
+        artisan('resilient-storage:work', '--stop-when-empty')
+        recovered = inspect()
+        assert.equal(recovered.checked, null)
+        assert.equal(recovered.failed, 0)
+        console.log('Failback resumed from a verified page after loss of the next Redis delivery')
+    } else {
+        recovered = tick()
+    }
     assert.equal(recovered.active, 'primary')
     assert.equal(recovered.verified, recovering.epoch)
     assert.equal(recovered.verifiedAt, start + 900)
@@ -205,4 +390,5 @@ artisan('package:discover')
 artisan('resilient-storage:install')
 artisan('migrate', '--force')
 artisan('resilient-storage:initialize', '--disk=photos')
-await exercise()
+if (process.argv.includes('--scale')) await scale()
+else await exercise()

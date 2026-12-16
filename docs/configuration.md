@@ -6,6 +6,8 @@ The [native bootstrap](native-bootstrap.md) makes configuration/migration public
 
 Define each logical disk in `config/filesystems.php`, or use Laravel's configuration repository in an application service provider. A logical disk has exactly two distinct physical disks and a stable `name` matching its configuration key.
 
+For [existing storage adoption](adoption.md#authorize-conditional-writes), `resilient-storage.adoption.backends` defaults to an empty array. Only declare capabilities for the named physical backends after testing their conditional writes. Leave this setting empty for normal operation.
+
 Install Laravel's Flysystem S3 adapter before configuring S3-backed physical disks:
 
 ```bash

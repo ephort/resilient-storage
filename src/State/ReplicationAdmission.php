@@ -3,6 +3,8 @@
 namespace Ephort\ResilientStorage\State;
 
 use Carbon\CarbonImmutable;
+use Ephort\ResilientStorage\Adoption\AdoptionLayout;
+use Ephort\ResilientStorage\Adoption\AdoptionReplication;
 use Ephort\ResilientStorage\Enums\ReplicationStatus;
 use Ephort\ResilientStorage\Models\FailoverState;
 use Ephort\ResilientStorage\Models\ReplicationOperation;
@@ -13,7 +15,9 @@ final class ReplicationAdmission
 {
     public static function blocked(FailoverState $state, ReplicationOperation $operation): bool
     {
-        return ProviderRecovery::suspended($state, $operation->target_backend)
+        return (($state->isAdopting() || isset($operation->adoption_uuid)) && ! AdoptionReplication::allowed($state, $operation))
+            || ! AdoptionLayout::matchesNamespace($state->logical_disk, $state->adopted_namespace ?? null)
+            || ProviderRecovery::suspended($state, $operation->target_backend)
             || ($operation->source_backend !== null && ProviderRecovery::suspended($state, $operation->source_backend));
     }
 
@@ -78,6 +82,9 @@ final class ReplicationAdmission
     {
         $batches = [];
         foreach (FailoverState::query()->useWritePdo()->orderBy('last_dispatch_at')->orderBy('id')->get() as $state) {
+            if (! AdoptionLayout::matchesNamespace($state->logical_disk, $state->adopted_namespace ?? null)) {
+                continue;
+            }
             $query = self::due($at)->where('logical_disk', $state->logical_disk);
             $slots = [];
             foreach (array_filter([$state->preferred_backend, $state->fallback_backend]) as $backend) {
@@ -89,9 +96,18 @@ final class ReplicationAdmission
                 }
             }
             $batch = [];
+            $columns = ['uuid', 'source_backend', 'target_backend'];
+            if ($state->isAdopting()) {
+                $query->where('adoption_uuid', $state->adoption_uuid);
+                array_push($columns, 'adoption_uuid', 'logical_disk', 'state_epoch', 'operation_type', 'generation');
+            }
             $operations = $query->orderByRaw('COALESCE(available_at, lease_expires_at, created_at)')
-                ->orderBy('uuid')->limit(min($limit, array_sum($slots)))->get(['uuid', 'source_backend', 'target_backend']);
+                ->orderBy('uuid')->limit(min($limit, array_sum($slots)))->get($columns);
             foreach ($operations as $operation) {
+                // Ineligible runs must not reserve the last Redis delivery slot.
+                if ($state->isAdopting() && ! AdoptionReplication::allowed($state, $operation)) {
+                    continue;
+                }
                 $dependencies = array_filter([$operation->target_backend, $operation->source_backend]);
                 if (in_array(0, array_intersect_key($slots, array_flip($dependencies)), true)) {
                     continue;

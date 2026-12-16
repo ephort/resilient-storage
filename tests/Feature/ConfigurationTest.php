@@ -19,6 +19,7 @@ it('provides complete typed defaults', function (): void {
         'standby',
         'timeouts',
         'health',
+        'adoption',
         'visibility',
         'spool',
         'retry_backoff',
@@ -26,17 +27,20 @@ it('provides complete typed defaults', function (): void {
         'executor',
         'automatic_failover',
         'automatic_failback',
-    ])->and(config('resilient-storage.database.tables'))->toBe([
-        'failover_states' => 'resilient_storage_failover_states',
-        'object_states' => 'resilient_storage_object_states',
-        'replication_operations' => 'resilient_storage_replication_operations',
-    ])->and(config('resilient-storage.locks'))->toBe([
-        'store' => null,
-        'shared' => false,
-        'prefix' => 'resilient-storage',
-        'wait_seconds' => 5,
-        'ttl_seconds' => 420,
-    ])->and(config('resilient-storage.queue.name'))->toBe('storage-replication')
+    ])->and(config('resilient-storage.adoption.backends'))->toBe([])
+        ->and(config('resilient-storage.database.tables'))->toBe([
+            'failover_states' => 'resilient_storage_failover_states',
+            'object_states' => 'resilient_storage_object_states',
+            'replication_operations' => 'resilient_storage_replication_operations',
+            'adoptions' => 'resilient_storage_adoptions',
+            'adoption_items' => 'resilient_storage_adoption_items',
+        ])->and(config('resilient-storage.locks'))->toBe([
+            'store' => null,
+            'shared' => false,
+            'prefix' => 'resilient-storage',
+            'wait_seconds' => 5,
+            'ttl_seconds' => 420,
+        ])->and(config('resilient-storage.queue.name'))->toBe('storage-replication')
         ->and(config('resilient-storage.standby'))->toBe([
             'enabled' => true,
             'timeout' => 5,
@@ -119,6 +123,8 @@ it('can cache published package configuration', function (): void {
         'failover_states' => 'resilient_storage_failover_states',
         'object_states' => 'resilient_storage_object_states',
         'replication_operations' => 'resilient_storage_replication_operations',
+        'adoptions' => 'resilient_storage_adoptions',
+        'adoption_items' => 'resilient_storage_adoption_items',
     ])->and($cachedConfiguration['resilient-storage']['queue']['name'] ?? null)->toBe('storage-replication')
         ->and($cachedConfiguration['resilient-storage']['health']['minimum_stable_seconds'] ?? null)->toBe(300)
         ->and(is_file($cachePath))->toBeFalse();

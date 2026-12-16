@@ -101,6 +101,10 @@ final class ProviderRecovery
 
     private static function hasBacklog(FailoverState $state, string $backend): bool
     {
+        if ($state->isAdopting()) {
+            return true;
+        }
+
         return ReplicationOperation::query()
             ->where('logical_disk', $state->logical_disk)
             ->whereIn('status', [
@@ -135,7 +139,7 @@ final class ProviderRecovery
         }
 
         // A verification from a previous uninterrupted window must never be reused.
-        if (($role === BackendRole::Preferred || $state->fallback_suspended)
+        if (($role === BackendRole::Preferred || $state->fallback_suspended || isset($state->adopted_namespace))
             && in_array($state->recovery_phase, [RecoveryPhase::Recovering, RecoveryPhase::Verifying, RecoveryPhase::Switching], true)) {
             $state->recovery_phase = RecoveryPhase::Idle;
             $state->recovery_started_at = null;
